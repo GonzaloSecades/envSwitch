@@ -7,14 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
 // Config represents the environment configuration
 type Config struct {
-	Server      interface{} `json:"server"` // Can be string or object
-	QuestServer string      `json:"questServer"`
-	QuestFront  string      `json:"questFront"`
+	Server      interface{}  `json:"server"` // Can be string or object
+	QuestServer string       `json:"questServer"`
+	QuestFront  string       `json:"questFront"`
 	Firebase    FirebaseConf `json:"firebase"`
 	Google      GoogleConf   `json:"google"`
 	WalkmeUrl   string       `json:"walkmeUrl"`
@@ -41,6 +42,16 @@ type Replacement struct {
 }
 
 func main() {
+	handled, err := tryRunAppCommand(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		printUsage()
+		os.Exit(1)
+	}
+	if handled {
+		return
+	}
+
 	// CLI flags
 	env := flag.String("env", "", "Environment name (test, stress, cfg, prod, etc.)")
 	configDir := flag.String("config-dir", "./configs", "Directory containing config.{env}.json files")
@@ -62,9 +73,8 @@ func main() {
 	}
 
 	if *env == "" {
-		fmt.Fprintln(os.Stderr, "Error: --env flag is required (or use -i for interactive mode)")
-		fmt.Fprintln(os.Stderr, "Usage: envswitch --env test [--config-dir ./configs] [--target ./path/to/file.js] [--format serverConfig|envJs] [--dist] [--js] [--dry-run]")
-		fmt.Fprintln(os.Stderr, "       envswitch -i  (interactive mode)")
+		fmt.Fprintln(os.Stderr, "Error: --env flag is required (or use command mode or -i for interactive mode)")
+		printUsage()
 		os.Exit(1)
 	}
 
@@ -121,6 +131,110 @@ func main() {
 	fmt.Printf("✓ Switched to environment: %s\n", *env)
 	fmt.Printf("  Config: %s\n", configPath)
 	fmt.Printf("  Target: %s\n", *targetFile)
+}
+
+func printUsage() {
+	fmt.Fprintln(os.Stderr, "Usage:")
+	fmt.Fprintln(os.Stderr, "  envswitch -i")
+	fmt.Fprintln(os.Stderr, "  envswitch q <env>      (The Quest)")
+	fmt.Fprintln(os.Stderr, "  envswitch v <env>      (The Vault)")
+	fmt.Fprintln(os.Stderr, "  envswitch --env test [--config-dir ./configs] [--target ./path/to/file.js] [--format serverConfig|envJs] [--dist] [--js] [--dry-run]")
+}
+
+func tryRunAppCommand(args []string) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+
+	first := strings.TrimSpace(args[0])
+	if first == "" || strings.HasPrefix(first, "-") {
+		return false, nil
+	}
+
+	if len(args) < 2 {
+		return true, fmt.Errorf("missing environment name for command %q", first)
+	}
+
+	appConfig, appName, err := resolveAppCommand(first)
+	if err != nil {
+		return true, err
+	}
+
+	env := strings.TrimSpace(args[1])
+	if env == "" {
+		return true, fmt.Errorf("environment name cannot be empty")
+	}
+
+	format := appConfig.Format
+	if format == "" {
+		format = "serverConfig"
+	}
+
+	if err := executeSwitchNew(appConfig.ConfigDir, appConfig.TargetPath, env, appConfig.UseJS, format); err != nil {
+		return true, err
+	}
+
+	persistentConfig := loadPersistentConfig()
+	updated := persistentConfig.Apps[appName]
+	updated.LastEnv = env
+	persistentConfig.Apps[appName] = updated
+	if err := savePersistentConfig(persistentConfig); err != nil {
+		return true, fmt.Errorf("saving last environment: %v", err)
+	}
+
+	fmt.Printf("✓ Switched %s to environment: %s\n", appName, env)
+	fmt.Printf("  Config Dir: %s\n", appConfig.ConfigDir)
+	fmt.Printf("  Target: %s\n", appConfig.TargetPath)
+	return true, nil
+}
+
+func resolveAppCommand(command string) (AppConfig, string, error) {
+	persistentConfig := loadPersistentConfig()
+	normalized := strings.ToLower(strings.TrimSpace(command))
+
+	aliasMap := map[string][]string{
+		"q":     {"The Quest", "Quest"},
+		"quest": {"The Quest", "Quest"},
+		"v":     {"The Vault", "Vault"},
+		"vault": {"The Vault", "Vault"},
+	}
+
+	candidates, hasAlias := aliasMap[normalized]
+	if hasAlias {
+		for _, name := range candidates {
+			if app, ok := persistentConfig.Apps[name]; ok {
+				if err := validateConfiguredApp(name, app); err != nil {
+					return AppConfig{}, "", err
+				}
+				return app, name, nil
+			}
+		}
+		return AppConfig{}, "", fmt.Errorf("app for command %q was not found. Configure it first in interactive mode", command)
+	}
+
+	for name, app := range persistentConfig.Apps {
+		if strings.EqualFold(name, command) {
+			if err := validateConfiguredApp(name, app); err != nil {
+				return AppConfig{}, "", err
+			}
+			return app, name, nil
+		}
+	}
+
+	names := make([]string, 0, len(persistentConfig.Apps))
+	for name := range persistentConfig.Apps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	return AppConfig{}, "", fmt.Errorf("unknown command %q. Available apps: %s", command, strings.Join(names, ", "))
+}
+
+func validateConfiguredApp(name string, app AppConfig) error {
+	if strings.TrimSpace(app.ConfigDir) == "" || strings.TrimSpace(app.TargetPath) == "" {
+		return fmt.Errorf("app %q is not fully configured. Set paths in interactive mode first", name)
+	}
+	return nil
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -250,4 +364,3 @@ func printDiff(original, modified string) {
 		}
 	}
 }
-

@@ -92,6 +92,13 @@ Features:
 
 ### Command Line Mode
 
+**Quick commands (new):**
+```bash
+# Uses saved app config from interactive mode
+./envswitch q test   # The Quest -> test
+./envswitch v fix    # The Vault -> fix
+```
+
 **Basic syntax:**
 ```bash
 ./envswitch --env <environment> [options]
@@ -113,6 +120,10 @@ Features:
 **Examples:**
 
 ```bash
+# Quick commands (using saved app config)
+./envswitch q test
+./envswitch v fix
+
 # Switch to test environment (serverConfig format)
 ./envswitch --env test --js \
   --config-dir "/path/to/app/gulp/configs" \
